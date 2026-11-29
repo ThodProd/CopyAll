@@ -29,7 +29,6 @@ fn main() -> ExitCode {
             integration::set_startup(false).and_then(|()| integration::remove_context())
         }
         Some("--startup") => integration::startup(),
-        Some("--trust-shell-certificate") => integration::trust_certificate(),
         Some("--context-copy") => copy::run(args.map(PathBuf::from).collect()),
         Some("--selection") => read_selection().and_then(copy::run),
         Some("--menu-path") => menu_path(args.next()).and_then(|path| copy::run(vec![path])),
@@ -40,7 +39,7 @@ fn main() -> ExitCode {
         let _ = writeln!(io::stderr().lock(), "{text}");
         if matches!(
             command,
-            Some("--context-copy" | "--menu-path" | "--selection" | "--trust-shell-certificate")
+            Some("--context-copy" | "--menu-path" | "--selection")
         ) {
             native::message(&text, native::MB_ICONERROR);
         }

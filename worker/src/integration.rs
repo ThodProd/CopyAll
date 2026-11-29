@@ -14,18 +14,35 @@ use winreg::{
     enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE},
 };
 
-use crate::{Result, native};
+use crate::Result;
 
 const TITLE: &str = "Копировать полный путь";
 const OWNER: &str = "ThodHUB.CopyAll.v1";
+const GROUP: &str = "ThodHUB";
+// Every hub program shares one Explorer cascade instead of adding flat verbs.
 const MENU_KEYS: [(&str, &str); 4] = [
-    (r"Software\Classes\Directory\shell\ThodHUB.CopyAll", "%1"),
     (
-        r"Software\Classes\Directory\Background\shell\ThodHUB.CopyAll",
+        r"Software\Classes\Directory\shell\ThodHUB\shell\CopyAll",
+        "%1",
+    ),
+    (
+        r"Software\Classes\Directory\Background\shell\ThodHUB\shell\CopyAll",
         "%V",
     ),
-    (r"Software\Classes\*\shell\ThodHUB.CopyAll", "%1"),
-    (r"Software\Classes\Drive\shell\ThodHUB.CopyAll", "%1"),
+    (r"Software\Classes\*\shell\ThodHUB\shell\CopyAll", "%1"),
+    (r"Software\Classes\Drive\shell\ThodHUB\shell\CopyAll", "%1"),
+];
+const GROUPS: [&str; 4] = [
+    r"Software\Classes\Directory\shell\ThodHUB",
+    r"Software\Classes\Directory\Background\shell\ThodHUB",
+    r"Software\Classes\*\shell\ThodHUB",
+    r"Software\Classes\Drive\shell\ThodHUB",
+];
+const LEGACY_KEYS: [&str; 4] = [
+    r"Software\Classes\Directory\shell\ThodHUB.CopyAll",
+    r"Software\Classes\Directory\Background\shell\ThodHUB.CopyAll",
+    r"Software\Classes\*\shell\ThodHUB.CopyAll",
+    r"Software\Classes\Drive\shell\ThodHUB.CopyAll",
 ];
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "ThodProd.CopyAll";
@@ -34,32 +51,22 @@ const RUN_OWNER_VALUE: &str = "StartupCommand";
 const POWERSHELL_INIT: &str = "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); ";
 const PACKAGE_QUERY: &str =
     "Get-AppxPackage -Name ThodProd.CopyAll -Publisher 'CN=ThodProd.CopyAll'";
-const CERTIFICATE: &str = "0E85D468BD75DF47E5B93DBE77C5141A2B6BCFED";
 
 pub fn status() -> Result<Value> {
     let classic_count = classic_count()?;
-    let modern_supported = supports_modern_menu() && shell_path("CopyAll.msix")?.is_file();
-    let modern_version = installed_package()?;
     Ok(json!({
-        "contextEnabled": classic_count != 0 || !modern_version.is_empty(),
-        "contextReady": classic_count == MENU_KEYS.len()
-            && (!modern_supported || modern_version == package_version()),
-        "modernEnabled": !modern_version.is_empty(),
+        "contextEnabled": classic_count != 0,
+        "contextReady": classic_count == MENU_KEYS.len(),
+        "modernEnabled": false,
         "startupEnabled": owned_startup()?.is_some(),
     }))
 }
 
 pub fn install_context() -> Result<()> {
     install_classic()?;
-    if supports_modern_menu() && shell_path("CopyAll.msix")?.is_file() {
-        if !trusted_certificate()? {
-            if !native::trust_prompt() {
-                return Err("Классическое меню включено. Установка пункта в первое меню Windows 11 отменена.".into());
-            }
-            native::elevate_certificate_tool()?;
-        }
-        register_package()?;
-    }
+    // Older builds also installed a packaged Windows 11 verb; it duplicated the
+    // classic item, so the hub now keeps a single grouped entry.
+    let _ = remove_modern_package();
     Ok(())
 }
 
@@ -72,11 +79,13 @@ pub fn remove_context() -> Result<()> {
             removed = true;
         }
     }
+    for group in GROUPS {
+        remove_empty_group(group)?;
+    }
+    remove_legacy()?;
+    let _ = remove_modern_package();
     if removed {
         notify_explorer();
-    }
-    if supports_modern_menu() {
-        run_powershell(&format!("{PACKAGE_QUERY} | Remove-AppxPackage"), None)?;
     }
     Ok(())
 }
@@ -118,10 +127,8 @@ pub fn repair() -> Result<()> {
     if classic_count()? != 0 {
         install_classic()?;
     }
-    // An update refreshes the external location of an already enabled Windows 11 command.
-    if !installed_package()?.is_empty() && shell_path("CopyAll.msix")?.is_file() {
-        register_package()?;
-    }
+    remove_legacy()?;
+    let _ = remove_modern_package();
     Ok(())
 }
 
@@ -140,6 +147,9 @@ fn owned_startup() -> Result<Option<String>> {
 
 fn install_classic() -> Result<()> {
     let current_user = RegKey::predef(HKEY_CURRENT_USER);
+    for group in GROUPS {
+        ensure_group(&current_user, group)?;
+    }
     for (path, _) in MENU_KEYS {
         if let Some(key) = open_user_key(path)? {
             if read_string(&key, "ThodOwner")?.as_deref() != Some(OWNER) {
@@ -163,6 +173,50 @@ fn install_classic() -> Result<()> {
         )?;
     }
     notify_explorer();
+    Ok(())
+}
+
+fn ensure_group(current_user: &RegKey, group: &str) -> Result<()> {
+    if let Some(key) = open_user_key(group)? {
+        if key.open_subkey("command").is_ok() {
+            return Err("Раздел меню ThodHUB занят другой программой.".into());
+        }
+        if read_string(&key, "MUIVerb")?.is_none() {
+            key.set_value("MUIVerb", &GROUP)?;
+        }
+        if read_string(&key, "SubCommands")?.is_none() {
+            key.set_value("SubCommands", &"")?;
+        }
+    } else {
+        let (key, _) = current_user.create_subkey(group)?;
+        key.set_value("MUIVerb", &GROUP)?;
+        key.set_value("SubCommands", &"")?;
+    }
+    Ok(())
+}
+
+fn remove_empty_group(group: &str) -> Result<()> {
+    let current_user = RegKey::predef(HKEY_CURRENT_USER);
+    let Some(key) = open_user_key(group)? else {
+        return Ok(());
+    };
+    let empty = key
+        .open_subkey("shell")
+        .map(|shell| shell.enum_keys().flatten().next().is_none())
+        .unwrap_or(true);
+    if empty {
+        ignore_missing(current_user.delete_subkey_all(group))?;
+    }
+    Ok(())
+}
+
+fn remove_legacy() -> Result<()> {
+    let current_user = RegKey::predef(HKEY_CURRENT_USER);
+    for path in LEGACY_KEYS {
+        if owns_menu_key(path)? {
+            ignore_missing(current_user.delete_subkey_all(path))?;
+        }
+    }
     Ok(())
 }
 
@@ -213,10 +267,6 @@ fn supports_modern_menu() -> bool {
     windows_version::OsVersion::current().build >= 22000
 }
 
-fn package_version() -> String {
-    format!("{}.0", env!("CARGO_PKG_VERSION"))
-}
-
 fn installed_package() -> Result<String> {
     if supports_modern_menu() {
         run_powershell(
@@ -228,47 +278,12 @@ fn installed_package() -> Result<String> {
     }
 }
 
-fn register_package() -> Result<()> {
-    let package = shell_path("CopyAll.msix")?;
-    let external_location = env::current_exe()?
-        .parent()
-        .ok_or("Не найдена папка CopyAll.")?
-        .to_path_buf();
-    run_powershell(
-        &format!(
-            "$installed = {PACKAGE_QUERY}; if ($installed.Version -eq [version]'{}') {{ $installed | Remove-AppxPackage }}; Add-AppxPackage -Path $env:COPYALL_SHELL_FILE -ExternalLocation $env:COPYALL_SHELL_ROOT -ForceUpdateFromAnyVersion",
-            package_version()
-        ),
-        Some((&package, &external_location)),
-    )?;
+fn remove_modern_package() -> Result<()> {
+    if installed_package()?.is_empty() {
+        return Ok(());
+    }
+    run_powershell(&format!("{PACKAGE_QUERY} | Remove-AppxPackage"), None)?;
     Ok(())
-}
-
-fn trusted_certificate() -> Result<bool> {
-    let output = run_powershell(
-        &format!("Test-Path -LiteralPath 'Cert:\\LocalMachine\\TrustedPeople\\{CERTIFICATE}'"),
-        None,
-    )?;
-    Ok(output.eq_ignore_ascii_case("true"))
-}
-
-pub fn trust_certificate() -> Result<()> {
-    let certificate = shell_path("CopyAll.cer")?;
-    run_powershell(
-        &format!(
-            "$cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($env:COPYALL_SHELL_FILE); if ($cert.Thumbprint -ne '{CERTIFICATE}') {{ throw 'CopyAll certificate mismatch.' }}; $store = [Security.Cryptography.X509Certificates.X509Store]::new('TrustedPeople','LocalMachine'); $store.Open('ReadWrite'); try {{ $store.Add($cert) }} finally {{ $store.Dispose() }}"
-        ),
-        Some((&certificate, Path::new(""))),
-    )?;
-    Ok(())
-}
-
-fn shell_path(name: &str) -> Result<PathBuf> {
-    Ok(env::current_exe()?
-        .parent()
-        .ok_or("Не найдена папка CopyAll.")?
-        .join("shell")
-        .join(name))
 }
 
 fn run_powershell(script: &str, paths: Option<(&Path, &Path)>) -> Result<String> {

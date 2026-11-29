@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "hubApi": 1,
   "id": "copyall",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "platform": "win-x64",
   "primaryLanguage": "Rust",
   "mode": "embedded",

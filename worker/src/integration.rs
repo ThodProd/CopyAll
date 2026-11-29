@@ -18,31 +18,22 @@ use crate::Result;
 
 const TITLE: &str = "Копировать полный путь";
 const OWNER: &str = "ThodHUB.CopyAll.v1";
-const GROUP: &str = "ThodHUB";
-// Every hub program shares one Explorer cascade instead of adding flat verbs.
+const GROUP_MARKER: &str = "ThodHubGroup";
+// Hub programs stand directly in the main Explorer menu, between separators.
 const MENU_KEYS: [(&str, &str); 4] = [
+    (r"Software\Classes\Directory\shell\ThodHUB.CopyAll", "%1"),
     (
-        r"Software\Classes\Directory\shell\ThodHUB\shell\CopyAll",
-        "%1",
-    ),
-    (
-        r"Software\Classes\Directory\Background\shell\ThodHUB\shell\CopyAll",
+        r"Software\Classes\Directory\Background\shell\ThodHUB.CopyAll",
         "%V",
     ),
-    (r"Software\Classes\*\shell\ThodHUB\shell\CopyAll", "%1"),
-    (r"Software\Classes\Drive\shell\ThodHUB\shell\CopyAll", "%1"),
+    (r"Software\Classes\*\shell\ThodHUB.CopyAll", "%1"),
+    (r"Software\Classes\Drive\shell\ThodHUB.CopyAll", "%1"),
 ];
-const GROUPS: [&str; 4] = [
+const OLD_GROUPS: [&str; 4] = [
     r"Software\Classes\Directory\shell\ThodHUB",
     r"Software\Classes\Directory\Background\shell\ThodHUB",
     r"Software\Classes\*\shell\ThodHUB",
     r"Software\Classes\Drive\shell\ThodHUB",
-];
-const LEGACY_KEYS: [&str; 4] = [
-    r"Software\Classes\Directory\shell\ThodHUB.CopyAll",
-    r"Software\Classes\Directory\Background\shell\ThodHUB.CopyAll",
-    r"Software\Classes\*\shell\ThodHUB.CopyAll",
-    r"Software\Classes\Drive\shell\ThodHUB.CopyAll",
 ];
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "ThodProd.CopyAll";
@@ -78,9 +69,6 @@ pub fn remove_context() -> Result<()> {
             ignore_missing(current_user.delete_subkey_all(path))?;
             removed = true;
         }
-    }
-    for group in GROUPS {
-        remove_empty_group(group)?;
     }
     remove_legacy()?;
     let _ = remove_modern_package();
@@ -147,9 +135,6 @@ fn owned_startup() -> Result<Option<String>> {
 
 fn install_classic() -> Result<()> {
     let current_user = RegKey::predef(HKEY_CURRENT_USER);
-    for group in GROUPS {
-        ensure_group(&current_user, group)?;
-    }
     for (path, _) in MENU_KEYS {
         if let Some(key) = open_user_key(path)? {
             if read_string(&key, "ThodOwner")?.as_deref() != Some(OWNER) {
@@ -161,6 +146,7 @@ fn install_classic() -> Result<()> {
     for (path, target) in MENU_KEYS {
         let (key, _) = current_user.create_subkey(path)?;
         key.set_value("ThodOwner", &OWNER)?;
+        key.set_value(GROUP_MARKER, &1_u32)?;
         key.set_value("", &TITLE)?;
         key.set_value("Icon", &format!("\"{}\",0", executable.display()))?;
         key.set_value("MultiSelectModel", &"Single")?;
@@ -176,45 +162,23 @@ fn install_classic() -> Result<()> {
     Ok(())
 }
 
-fn ensure_group(current_user: &RegKey, group: &str) -> Result<()> {
-    if let Some(key) = open_user_key(group)? {
-        if key.open_subkey("command").is_ok() {
-            return Err("Раздел меню ThodHUB занят другой программой.".into());
-        }
-        if read_string(&key, "MUIVerb")?.is_none() {
-            key.set_value("MUIVerb", &GROUP)?;
-        }
-        if read_string(&key, "SubCommands")?.is_none() {
-            key.set_value("SubCommands", &"")?;
-        }
-    } else {
-        let (key, _) = current_user.create_subkey(group)?;
-        key.set_value("MUIVerb", &GROUP)?;
-        key.set_value("SubCommands", &"")?;
-    }
-    Ok(())
-}
-
-fn remove_empty_group(group: &str) -> Result<()> {
-    let current_user = RegKey::predef(HKEY_CURRENT_USER);
-    let Some(key) = open_user_key(group)? else {
-        return Ok(());
-    };
-    let empty = key
-        .open_subkey("shell")
-        .map(|shell| shell.enum_keys().flatten().next().is_none())
-        .unwrap_or(true);
-    if empty {
-        ignore_missing(current_user.delete_subkey_all(group))?;
-    }
-    Ok(())
-}
-
 fn remove_legacy() -> Result<()> {
     let current_user = RegKey::predef(HKEY_CURRENT_USER);
-    for path in LEGACY_KEYS {
-        if owns_menu_key(path)? {
-            ignore_missing(current_user.delete_subkey_all(path))?;
+    for group in OLD_GROUPS {
+        let child = format!(r"{group}\shell\CopyAll");
+        if owns_menu_key(&child)? {
+            ignore_missing(current_user.delete_subkey_all(&child))?;
+        }
+        let Some(key) = open_user_key(group)? else {
+            continue;
+        };
+        let empty = key
+            .open_subkey("shell")
+            .map(|shell| shell.enum_keys().flatten().next().is_none())
+            .unwrap_or(true);
+        if empty {
+            drop(key);
+            ignore_missing(current_user.delete_subkey_all(group))?;
         }
     }
     Ok(())

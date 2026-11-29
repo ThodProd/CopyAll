@@ -25,6 +25,8 @@ fn main() -> ExitCode {
     let result = match command {
         None if method.is_none() => serve(),
         Some("--register-integrations") => integration::repair(),
+        Some("--enable-context") => integration::install_context(),
+        Some("--disable-context") => integration::remove_context(),
         Some("--uninstall-context") => {
             integration::set_startup(false).and_then(|()| integration::remove_context())
         }

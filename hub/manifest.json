@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "hubApi": 1,
   "id": "copyall",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "platform": "win-x64",
   "primaryLanguage": "Rust",
   "mode": "embedded",
@@ -25,5 +25,19 @@
     "arguments": [
       "--register-integrations"
     ]
+  },
+  "menu": {
+    "enable": {
+      "executable": "worker/CopyAll.Worker.exe",
+      "arguments": [
+        "--enable-context"
+      ]
+    },
+    "disable": {
+      "executable": "worker/CopyAll.Worker.exe",
+      "arguments": [
+        "--disable-context"
+      ]
+    }
   }
 }
